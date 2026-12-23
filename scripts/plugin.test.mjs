@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -80,10 +81,11 @@ function createFixture(overrides = {}) {
     },
     inject(_services, callback) {
       callback({
+        effect: ctx.effect,
         webServer: {
           register(route) {
             routes.push(route)
-            return () => {}
+            return () => routes.splice(routes.indexOf(route), 1)
           },
         },
       })
@@ -442,6 +444,67 @@ test('unloading the plugin cancels an in-flight supplemental retry wait', { conc
   })
 })
 
+function dashboardResponse() {
+  return Object.assign(new EventEmitter(), {
+    frames: [],
+    writeHead(status, headers) { this.status = status; this.headers = headers },
+    write(frame) { this.frames.push(frame) },
+    end(body) { this.body = body; this.ended = true; this.emit('close') },
+  })
+}
+
+test('dashboard routes require a live owner peer and are removed on disposal', async () => {
+  const fixture = createFixture()
+  const signal = new AbortController().signal
+  try {
+    assert.deepEqual(fixture.routes.map(route => route.path).sort(), [
+      '/auto-retry/api/events', '/auto-retry/api/stats',
+    ])
+    for (const route of fixture.routes) {
+      assert.equal(route.auth, 'required')
+      assert.equal(route.kind, 'exact')
+      for (const [peer, status] of [
+        [undefined, 401],
+        [{ principal: { kind: 'guest' }, signal }, 403],
+        [{ principal: { kind: 'owner' }, signal: AbortSignal.abort() }, 401],
+      ]) {
+        const res = dashboardResponse()
+        await route.handler({ url: route.path }, res, peer)
+        assert.equal(res.status, status)
+        assert.equal(res.ended, true)
+        assert.equal(res.frames.length, 0)
+      }
+    }
+  } finally {
+    await fixture.dispose()
+  }
+  assert.equal(fixture.routes.length, 0)
+})
+
+test('SSE stops delivering session data when its owner peer is revoked', async () => {
+  const fixture = createFixture()
+  const owner = new AbortController()
+  const peer = { principal: { kind: 'owner' }, signal: owner.signal }
+  const res = dashboardResponse()
+  try {
+    const route = fixture.routes.find(route => route.path === '/auto-retry/api/events')
+    await route.handler({ url: route.path }, res, peer)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers['content-type'], 'text/event-stream')
+    const onEvent = fixture.listeners.get('session/event')[0]
+    const emit = () => onEvent({ id: 'live-session' }, { type: 'llm/retry', data: { retry: 1 } })
+    emit()
+    assert.equal(res.frames.length, 2)
+    assert.match(res.frames[1], /live-session/)
+    owner.abort()
+    assert.equal(res.ended, true)
+    emit()
+    assert.equal(res.frames.length, 2)
+  } finally {
+    await fixture.dispose()
+  }
+})
+
 test('dashboard counts only error turns as failures', { concurrency: false }, async () => {
   await withFakeTimers(async () => {
     const fixture = createFixture()
@@ -452,12 +515,13 @@ test('dashboard counts only error turns as failures', { concurrency: false }, as
         onSessionEvent(agent.session, { type: 'turn/end', data: { turn, reason: { kind } } })
       }
 
-      const statsRoute = fixture.routes.find((route) => route.path === '/auto-retry')
+      const statsRoute = fixture.routes.find((route) => route.path === '/auto-retry/api/stats')
+      const peer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
       let report
       await statsRoute.handler({ url: '/auto-retry/api/stats?days=0' }, {
         writeHead() {},
         end(body) { report = JSON.parse(body) },
-      })
+      }, peer)
       assert.equal(report.summary.failedTurns, 1)
       assert.equal(report.byDay.reduce((sum, day) => sum + day.failedTurns, 0), 1)
       assert.equal(report.events.filter((event) => event.kind === 'turn-end').length, 4)
@@ -469,7 +533,7 @@ test('dashboard counts only error turns as failures', { concurrency: false }, as
       await statsRoute.handler({ url: '/auto-retry/api/stats?days=0' }, {
         writeHead() {},
         end(body) { successfulReport = JSON.parse(body) },
-      })
+      }, peer)
       assert.equal(successfulReport.summary.successTurnsWithRetries, 0)
     } finally {
       await fixture.dispose()

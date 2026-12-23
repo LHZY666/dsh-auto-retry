@@ -3,7 +3,7 @@
 > DeepSeek Harness（dsh）自动重试插件：报错自动重试、中断自动继续、挂起自动唤醒——
 > 屏幕下方**实时倒计时横幅**直播每一次抢救，右上角弹窗同步战报，数据看板还原每一次重试的真相。
 >
-> **兼容**：dsh `0.1.7-alpha.1` / `0.1.7-alpha.2` / `0.2.0-rc.1` / `0.2.0-rc.2` / **`0.2.1-alpha.3`（最新已核对兼容）**
+> **v0.4.0**：适配 DSH Desktop `0.3.0-rc.4`，旧版 DSH 请使用 v0.3.1。
 > **作者**：zxmqq1234 · [GitHub](https://github.com/zxmqq1234/dsh-auto-retry) · License: MIT
 
 ---
@@ -176,15 +176,11 @@ dsh 的回合内请求**没有超时保护**——流一旦挂起就永远挂着
 
 ## 兼容性
 
-| dsh 版本 | 兼容 | 说明 |
-|---|---|---|
-| 0.1.7-alpha.1 / alpha.2 | ✅ | 首发支持版本 |
-| 0.2.0-rc.1 | ✅ | 已通过 0.2.0-rc.1 插件兼容性校验（peerDependencies 实测） |
-| 0.2.0-rc.2 | ✅ | 已逐包核对其余 API 契约，零修改兼容，peer 声明覆盖 |
-| **0.2.1-alpha.3（最新）** | ✅ | 加载器重试不变量逐条核对，与 v0.3.1 修复实现一致；真实环境实测 |
+v0.4.0 的 `engines.dsh` 与 DSH peer 范围均为 `^0.3.0-rc.4`。已用桌面端 `0.3.0-rc.4` 的版本检查器和运行时验证，不需要版本豁免。DSH 由宿主提供，开发时无需额外安装整套 CLI。
 
-> dsh 0.2.0 起要求插件在 package.json 的 peerDependencies 中声明兼容范围，本插件已声明
-> `^0.1.7-alpha.1 || ^0.2.0-rc.1 || ^0.2.0-rc.2 || ^0.2.1-alpha.3`，安装时自动通过校验，无需豁免参数。
+- 客户端使用宿主提供的 React 19 和动态 UI 组件，不打包第二份 React。
+- 统计和实时通知包含跨会话信息，只对已认证的所有者开放。撤销访问时会关闭实时连接。
+- 使用 `0.1.7-alpha.1/2`、`0.2.0-rc.1/2` 或 `0.2.1-alpha.3` 的用户请保留插件 v0.3.1。
 
 ## 设置页导览
 
@@ -206,29 +202,17 @@ dsh Web UI → 设置 → **自动重试**，从上到下：
 
 ## 安装
 
-```sh
-# 进入 profile 目录
-cd ~/.dsh/profiles/web
+1. 在 DSH 桌面端打开 **插件 → 添加插件**，选择本地目录。
+2. 选择包含 `package.json` 和 `cordis.patch.yml` 的 `dsh-auto-retry` 根目录，不要选择 `lib` 子目录。
+3. 确认插件已启用。若桌面端提示需要重启，按提示重启，再打开 **设置 → 自动重试**。
 
-# 方式 A：插件命令安装（自动处理 patch 与 bundles）
-dsh plugin add github:zxmqq1234/dsh-auto-retry
-
-# 方式 B：手动安装
-#   1) pnpm add github:zxmqq1234/dsh-auto-retry
-#   2) profile 的 cordis.patch.yml 追加：
-#      - id: auto-retry
-#        name: dsh-auto-retry
-#   3) profile 的 package.json 在 dsh.profile.bundles 数组加入 "dsh-auto-retry"
-
-# 重启 dsh web，设置页即出现"自动重试"板块
-```
-
-本地开发：`pnpm add file:<插件目录>`（复制安装，重建后需重装）或 junction 链接（`mklink /J`）。
+本地目录安装会链接该目录，安装后请保留它。仓库已包含构建产物；仅修改源码时才需要重新构建。
 
 ## 从源码构建
 
 ```sh
-npm install
+npm ci
+npm run typecheck  # 按 React 19 和目标 DSH 的组件声明检查客户端
 npm run build      # 产出 lib/index.js + lib/client.js（产物已随仓库提交，装包无需构建）
 npm test           # 构建产物 + 回归测试
 ```

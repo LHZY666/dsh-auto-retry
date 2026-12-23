@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Auto retry",
+    "description": "Retry failed requests. Configure automatic continuation, idle detection and notifications in Settings → Auto retry. Only the owner can view retry statistics."
+  }
+}

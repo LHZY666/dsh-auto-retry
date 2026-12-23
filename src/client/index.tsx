@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Checkbox, Input, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Checkbox, Input, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** 插件版本号：构建时由 scripts/build.mjs 从 package.json 的 version 注入。 */
 declare const __DSHAR_VERSION__: string

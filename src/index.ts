@@ -14,6 +14,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdir as mkdirAsync, readFileSync, rename as renameAsync, unlink as unlinkAsync, writeFile as writeFileAsync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -374,7 +375,7 @@ export function apply(ctx: any, config: unknown): void {
   /* ---------- SSE 实时推送（右上角通知的数据通道，模式照抄 dsh-client-hmr 先例） ---------- */
 
   /** 当前在线的 SSE 订阅连接 */
-  const sseClients = new Set<{ write(chunk: string): unknown; end(): unknown }>()
+  const sseClients = new Set<ServerResponse>()
 
   /** 向所有订阅者广播一条事件；写失败的连接直接剔除 */
   function broadcastSSE(event: StatEvent): void {
@@ -902,47 +903,56 @@ export function apply(ctx: any, config: unknown): void {
   /* ---------- 看板 HTTP API：动态注入 webServer（缺失时静默跳过，不影响其他能力） ---------- */
   ctx.inject(['webServer'], (scope: any) => {
     /** HTTP 响应工具：统一 JSON 输出 */
-    const sendJson = (res: any, status: number, body: unknown) => {
+    const sendJson = (res: ServerResponse, status: number, body: unknown) => {
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify(body))
     }
-    // 统计查询端点
-    const disposeStats = scope.webServer.register({
-      kind: 'prefix',
-      path: '/auto-retry',
-      handler: async (req: { url?: string }, res: any) => {
-        try {
-          const url = new URL(req.url ?? '/', 'http://localhost')
-          if (url.pathname === '/auto-retry/api/stats') {
-            const days = Number(url.searchParams.get('days') ?? '7')
-            sendJson(res, 200, buildStatsReport(Number.isFinite(days) ? days : 7))
-            return
-          }
-          sendJson(res, 404, { error: 'not-found' })
-        } catch (error) {
-          sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
-        }
-      },
-    })
-    ctx.effect(() => disposeStats, 'auto-retry: stats api route')
+    // 看板跨会话汇总数据；认证由 DSH 负责，只有仍在线的所有者可读取。
+    type DashboardPeer = { principal: { kind: string }; signal: AbortSignal }
+    const register = (path: string, handle: (req: IncomingMessage, res: ServerResponse, peer: DashboardPeer) => void) => {
+      scope.effect(() => scope.webServer.register({
+        kind: 'exact', path, auth: 'required',
+        handler(req: IncomingMessage, res: ServerResponse, peer?: DashboardPeer) {
+          if (!peer || peer.signal.aborted) return sendJson(res, 401, { error: 'unauthorized' })
+          if (peer.principal.kind !== 'owner') return sendJson(res, 403, { error: 'forbidden' })
+          handle(req, res, peer)
+        },
+      }), `auto-retry: ${path}`)
+    }
 
-    // 实时通知 SSE 端点：client 用 EventSource 订阅，每条重试/继续/看门狗事件推一帧
-    const disposeEvents = scope.webServer.register({
-      kind: 'exact',
-      path: '/auto-retry/api/events',
-      handler: (req: unknown, res: any) => {
-        res.writeHead(200, {
-          'content-type': 'text/event-stream',
-          'cache-control': 'no-cache',
-          connection: 'keep-alive',
-        })
-        // 首帧注释行：立即建立连接并防止代理缓冲
-        res.write(': connected\n\n')
-        sseClients.add(res)
-        res.on?.('close', () => { sseClients.delete(res) })
-      },
+    register('/auto-retry/api/stats', (req, res) => {
+      try {
+        const url = new URL(req.url ?? '/', 'http://localhost')
+        const days = Number(url.searchParams.get('days') ?? '7')
+        sendJson(res, 200, buildStatsReport(Number.isFinite(days) ? days : 7))
+      } catch (error) {
+        sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
+      }
     })
-    ctx.effect(() => disposeEvents, 'auto-retry: sse events route')
+
+    // Peer 撤销后立即停止推送，浏览器断开时也要释放 Peer 上的监听器。
+    register('/auto-retry/api/events', (_req, res, peer) => {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      })
+      res.write(': connected\n\n')
+      sseClients.add(res)
+      const revoke = () => {
+        sseClients.delete(res)
+        res.end()
+      }
+      peer.signal.addEventListener('abort', revoke, { once: true })
+      res.once('close', () => {
+        peer.signal.removeEventListener('abort', revoke)
+        sseClients.delete(res)
+      })
+    })
+    scope.effect(() => () => {
+      for (const res of sseClients) res.end()
+      sseClients.clear()
+    }, 'auto-retry: close SSE clients')
     log.info('看板 API 与实时通知 SSE 已注册：/auto-retry/api/stats、/auto-retry/api/events')
   })
 
@@ -960,11 +970,6 @@ export function apply(ctx: any, config: unknown): void {
       continueStreaks.clear()
       if (statsFlushTimer) clearTimeout(statsFlushTimer)
       statsFlushTimer = undefined
-      // 关闭全部 SSE 连接
-      for (const res of [...sseClients]) {
-        try { res.end() } catch { /* 尽力关闭 */ }
-      }
-      sseClients.clear()
       if (statsDirty) await flushStats()
       else await statsFlushPromise
     }
