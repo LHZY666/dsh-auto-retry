@@ -4,7 +4,7 @@
  * 产物两份（均已提交 git，安装方无需构建）：
  *   1. lib/index.js  —— host 半：仅 TS→JS 转译，不打包（import 交给 Node 解析）
  *   2. lib/client.js —— client 半：esbuild 打包成 dsh 浏览器模块格式
- *      （window.__ModuleLoader__.load + CJS 工厂；react 与 dsh-client-* 走模块表 external）
+ *      （window.__ModuleLoader__.load + CJS 工厂；React 由宿主模块表提供）
  */
 import { build } from 'esbuild'
 import { mkdirSync, readFileSync } from 'node:fs'
@@ -40,14 +40,10 @@ await build({
   platform: 'browser',
   target: 'es2022',
   jsx: 'automatic',
-  // 模块表符号面：seed 词 + dsh.client.inject 声明的包，禁止内联
+  // React 是宿主 seed，禁止在插件产物里重复打包。
   external: [
     'react',
     'react/jsx-runtime',
-    'react-dom',
-    'react-dom/client',
-    '@deepseek-ai/dsh-client-ui-primitives/client',
-    '@deepseek-ai/dsh-client-ui-slots/client',
   ],
   define: { 'process.env.NODE_ENV': '"production"', ...clientDefine },
   charset: 'utf8',

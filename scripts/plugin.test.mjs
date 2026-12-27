@@ -163,13 +163,13 @@ test('HTTP_4XX retry budget is shared across matching status codes', { concurren
       const agent = createAgent('http-budget', {}, fixture.eventStore)
       const signal = new AbortController().signal
       let delegated = 0
-      const handler = fixture.listeners.get('agent/request-error')[0]
+      const handler = fixture.listeners.get('agent/request-finish')[0]
       const sendFailure = async (code) => handler({
         agent,
         turn: 1,
         step: 1,
-        provider: 'mock',
-        failure: { code, message: code },
+        config: { provider: 'mock' },
+        reason: { kind: 'error', failure: { code, message: code } },
         signal,
       }, async () => { delegated += 1 })
 
@@ -225,11 +225,50 @@ function assertRetryChainInvariants(agent) {
   }
 }
 
-/** Build a request-error invocation against one agent with fixed turn/step/provider. */
+/** Build a failed request-finish invocation against one agent and provider. */
 function sendSupplementalFailure(fixture, agent, { turn, step, provider = 'mock', code, message }, signal) {
-  const handler = fixture.listeners.get('agent/request-error')[0]
-  return handler({ agent, turn, step, provider, failure: { code, message }, signal }, async () => undefined)
+  const handler = fixture.listeners.get('agent/request-finish')[0]
+  return handler({ agent, turn, step, config: { provider }, reason: { kind: 'error', failure: { code, message } }, signal }, async () => undefined)
 }
+
+test('successful request finishes delegate without writing retry events', { concurrency: false }, async () => {
+  const fixture = createFixture()
+  try {
+    const agent = createAgent('request-finish-success')
+    const handler = fixture.listeners.get('agent/request-finish')[0]
+    let delegated = 0
+    const result = await handler({
+      agent, turn: 1, step: 1, config: { provider: 'mock' }, reason: { kind: 'stop' },
+      signal: new AbortController().signal,
+    }, async () => { delegated += 1; return undefined })
+    assert.equal(result, undefined)
+    assert.equal(delegated, 1)
+    assert.equal(agent.events.some((event) => event.type === 'llm/retry' || event.type === 'llm/retry-started'), false)
+  } finally {
+    await fixture.dispose()
+  }
+})
+
+test('an aborted request finish delegates without scheduling a retry', { concurrency: false }, async () => {
+  const fixture = createFixture()
+  try {
+    const agent = createAgent('request-finish-aborted')
+    const controller = new AbortController()
+    controller.abort()
+    let delegated = 0
+    const handler = fixture.listeners.get('agent/request-finish')[0]
+    const result = await handler({
+      agent, turn: 1, step: 1, config: { provider: 'mock' },
+      reason: { kind: 'error', failure: { code: 'SERVER', message: 'manual stop' } },
+      signal: controller.signal,
+    }, async () => { delegated += 1; return undefined })
+    assert.equal(result, undefined)
+    assert.equal(delegated, 1)
+    assert.equal(agent.events.some((event) => event.type === 'llm/retry'), false)
+  } finally {
+    await fixture.dispose()
+  }
+})
 
 test('supplemental retries keep one retryId and consecutive attempts per policy chain', { concurrency: false }, async () => {
   await withFakeTimers(async () => {
@@ -251,6 +290,7 @@ test('supplemental retries keep one retryId and consecutive attempts per policy 
 
       const retries = agent.events.filter((event) => event.type === 'llm/retry')
       assert.equal(retries.length, 2)
+      assert.equal(retries[0].data.provider, 'mock')
       assert.equal(retries[0].data.retryId, retries[1].data.retryId)
       assert.deepEqual(retries.map((event) => event.data.retry), [1, 2])
       assertRetryChainInvariants(agent)
@@ -428,13 +468,13 @@ test('unloading the plugin cancels an in-flight supplemental retry wait', { conc
   await withFakeTimers(async () => {
     const fixture = createFixture()
     const agent = createAgent('dispose-during-retry')
-    const handler = fixture.listeners.get('agent/request-error')[0]
+    const handler = fixture.listeners.get('agent/request-finish')[0]
     const pending = handler({
       agent,
       turn: 1,
       step: 1,
-      provider: 'mock',
-      failure: { code: 'RATE_LIMIT', message: 'rate limited' },
+      config: { provider: 'mock' },
+      reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: 'rate limited' } },
       signal: new AbortController().signal,
     }, async () => undefined)
 
@@ -586,10 +626,28 @@ test('retry budgets use nested maps rather than serialized key parsing', () => {
   assert.doesNotMatch(source, /JSON\.parse\(key\)/)
 })
 
-test('client bundle imports the React portal from the React DOM seed', () => {
+test('client bundle uses only host React and local controls', () => {
   const bundle = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-  assert.match(bundle, /require\("react-dom"\)/)
-  assert.doesNotMatch(bundle, /require\("react-dom\/client"\).*createPortal/)
+  assert.match(bundle, /require\("react\/jsx-runtime"\)/)
+  assert.doesNotMatch(bundle, /require\("react-dom(?:\/client)?"\)/)
+  assert.doesNotMatch(bundle, /dsh-client-ui-primitives/)
+  const source = readFileSync(new URL('../src/client/index.tsx', import.meta.url), 'utf8')
+  assert.match(source, /role="switch"[\s\S]*aria-checked=\{checked\}/)
+  assert.match(source, /aria-describedby=\{describedBy\}/)
+  assert.match(source, /role="radiogroup" aria-orientation="horizontal"/)
+  assert.match(source, /aria-live="polite" aria-atomic="true"/)
+  assert.match(source, /--dsh-frame-overlay-top/)
+  assert.match(source, /if \(banners\.length === 0\) return/)
+  assert.match(source, /\.dshar-input:focus-within \{[^}]*outline:/)
+  assert.doesNotMatch(source, /createPortal|document\.body/)
+})
+
+test('manifest accepts DSH 0.4.0-rc.1 and loads only the UI slot package', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(manifest.version, '0.4.1')
+  assert.equal(manifest.engines.dsh, '^0.4.0-rc.1')
+  assert.equal(manifest.engines.node, '^24.22.3 || >=26.13.1')
+  assert.deepEqual(manifest.dsh.client.inject, ['@deepseek-ai/dsh-client-ui-slots'])
 })
 
 test('always retry policy does not display a bounded retry-code list', () => {

@@ -1,6 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
-import { Checkbox, Input, SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 
 /** 插件版本号：构建时由 scripts/build.mjs 从 package.json 的 version 注入。 */
 declare const __DSHAR_VERSION__: string
@@ -171,8 +169,10 @@ interface ClientContext {
     get(entryId: string): ConfigForm
     describe(): ConfigDescribe
   }
-  timer: {
-    timeout(callback: () => void, ms: number): () => void
+  std: {
+    timer: {
+      timeout(callback: () => void, ms: number): () => void
+    }
   }
   effect(effect: () => unknown, label?: string): unknown
 }
@@ -607,6 +607,20 @@ const STYLES = `
 .dshar-number-wrap { display: flex; flex: 0 0 92px; flex-direction: column; align-items: stretch; gap: 3px; }
 .dshar-number-warning { color: var(--dsw-alias-warning-fg, rgba(230,162,60,.95)); font-size: 10.5px; line-height: 1.25; }
 .dshar-text { width: min(100%, 280px); flex: 0 1 280px; }
+.dshar-input { display: inline-flex; box-sizing: border-box; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
+.dshar-input:focus-within { border-color: var(--dsw-alias-state-business-primary); outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.dshar-input-control { box-sizing: border-box; flex: 1; min-width: 0; width: 100%; border: 0; outline: 0; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 22px; }
+.dshar-input-control::placeholder { color: var(--dsw-alias-label-tertiary); }
+.dshar-input-control:disabled { cursor: default; opacity: .55; }
+.dshar-checkbox { display: inline-flex; align-items: center; gap: 8px; color: var(--dsw-alias-label-primary); cursor: pointer; font-size: 14px; line-height: 20px; }
+.dshar-checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--dsw-alias-brand-primary); cursor: inherit; }
+.dshar-checkbox:has(input:disabled) { cursor: default; opacity: .5; }
+.dshar-checkbox input:focus-visible, .dshar-switch:focus-visible, .dshar-segmented-control button:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.dshar-switch { box-sizing: border-box; position: relative; flex: 0 0 auto; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 999px; background: var(--dsw-alias-border-l3); cursor: pointer; }
+.dshar-switch[aria-checked='true'] { background: var(--dsw-alias-brand-primary); }
+.dshar-switch:disabled { cursor: default; opacity: .5; }
+.dshar-switch-thumb { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--dsw-alias-switch-thumb); transition: transform 120ms ease; }
+.dshar-switch[aria-checked='true'] .dshar-switch-thumb { transform: translateX(16px); }
 .dshar-unit { display: flex; align-items: center; gap: 6px; }
 .dshar-note { padding-top: 8px; font-size: 12px; opacity: .7; line-height: 1.45; }
 .dshar-subblock { margin: 0; padding: 8px 0 0; display: flex; flex-direction: column; gap: 6px; }
@@ -623,12 +637,20 @@ const STYLES = `
 .dshar-provider-row:first-child { border-top: 0; }
 .dshar-muted { opacity: .7; }
 .dshar-segmented { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
-.dshar-segmented-control { flex: 0 0 auto; }
+.dshar-segmented-control { position: relative; display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; flex: 0 0 auto; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-interactive-bg-hover); }
+.dshar-segmented-option { box-sizing: border-box; position: relative; min-height: 28px; padding: 0 14px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 13px; line-height: 20px; white-space: nowrap; cursor: pointer; }
+.dshar-segmented-option[aria-checked='true'] { background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); box-shadow: var(--dsw-elevation-soft); }
+.dshar-segmented-option:disabled { cursor: default; opacity: .4; }
+.dshar-segmented-option:focus-visible { outline-offset: -2px; }
+.dshar-segmented-option:not(:disabled):hover { color: var(--dsw-alias-label-primary); }
+@media (pointer: coarse) { .dshar-input-control { font-size: 16px; } }
+@media (prefers-reduced-motion: reduce) { .dshar-switch-thumb { transition: none; } }
 .dshar-footer { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 4px 0 0; font-size: 12px; opacity: .62; }
 .dshar-footer a { color: inherit; text-decoration: underline; }
 .dshar-footer a:hover { opacity: .8; }
-/* 右上角实时通知栈：portal 到 body，z-index 压过 modal（照抄内置 Toast 的做法） */
-.dshar-toast-stack { position: fixed; top: 16px; right: 16px; z-index: 1100; display: flex; flex-direction: column; gap: 8px; pointer-events: none; max-width: 340px; }
+/* 右上角通知栈由 shell.overlay slot 挂载，fixed 定位不依赖 DOM 外置 portal。 */
+.dshar-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.dshar-toast-stack { position: fixed; top: calc(var(--dsh-frame-overlay-top, 0px) + 16px); right: 16px; z-index: 1100; display: flex; flex-direction: column; gap: 8px; pointer-events: none; max-width: 340px; }
 .dshar-toast { pointer-events: auto; background: var(--dsw-alias-toast-bg, rgba(32,32,34,.96)); color: var(--dsw-alias-toast-fg, #f5f5f5); border-radius: 10px; padding: 10px 14px; box-shadow: 0 6px 20px rgba(0,0,0,.28); font-size: 12px; line-height: 1.4; animation: dshar-toast-in .18s ease-out; }
 .dshar-toast-title { display: block; font-size: 12.5px; font-weight: 600; }
 .dshar-toast-body { display: block; margin-top: 2px; opacity: .85; }
@@ -678,6 +700,109 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
 /** 将数字读取为整数，兼容输入框清空或非法值。 */
 function clampInteger(value: unknown, min: number, max: number, fallback: number): number {
   return Math.round(clampNumber(value, min, max, fallback))
+}
+
+/** 以本地样式包装原生输入框，保留浏览器输入、复制粘贴和标签语义。 */
+function TextInput({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <span className={className ? `dshar-input ${className}` : 'dshar-input'}>
+      <input className="dshar-input-control" {...props} />
+    </span>
+  )
+}
+
+/** 本地复选框继续使用原生 input，获得完整的表单和键盘语义。 */
+function CheckboxControl({ checked, onChange, label, disabled, title }: {
+  checked: boolean
+  onChange: (next: boolean) => void
+  label: string
+  disabled: boolean
+  title?: string
+}) {
+  return (
+    <label className="dshar-checkbox" title={title}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.currentTarget.checked)} />
+      <span>{label}</span>
+    </label>
+  )
+}
+
+/** 本地 switch 使用 button 的原生 Enter/Space 行为和 ARIA 状态。 */
+function SwitchControl({ checked, onChange, label, title, describedBy, disabled }: {
+  checked: boolean
+  onChange: (next: boolean) => void
+  label: string
+  title?: string
+  describedBy?: string
+  disabled?: boolean
+}) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} aria-describedby={describedBy} title={title} disabled={disabled} className="dshar-switch" onClick={() => onChange(!checked)}>
+      <span className="dshar-switch-thumb" />
+    </button>
+  )
+}
+
+/** 本地分段单选控件提供 roving tab stop 与方向键/Home/End 操作。 */
+function SegmentedControl<Value extends string>({ id, value, options, onChange, label, disabled = false }: {
+  id: string
+  value: Value
+  options: readonly { value: Value; label: string; disabled?: boolean; title?: string }[]
+  onChange: (next: Value) => void
+  label: string
+  disabled?: boolean
+}) {
+  const root = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const element = root.current
+    if (!element || !element.contains(document.activeElement)) return
+    element.querySelector<HTMLButtonElement>('button[role="radio"][aria-checked="true"]')?.focus()
+  }, [value])
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, from: Value) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+    event.preventDefault()
+    const enabled = disabled ? [] : options.filter((option) => option.disabled !== true)
+    if (enabled.length === 0 || options.length === 0) return
+    let target: (typeof options)[number] | undefined
+    if (event.key === 'Home') target = enabled[0]
+    else if (event.key === 'End') target = enabled[enabled.length - 1]
+    else {
+      const start = options.findIndex((option) => option.value === from)
+      const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1
+      for (let offset = 1; offset <= options.length; offset += 1) {
+        const candidate = options[((start + step * offset) % options.length + options.length) % options.length]
+        if (candidate && candidate.disabled !== true) { target = candidate; break }
+      }
+    }
+    if (target && target.value !== value) onChange(target.value)
+  }
+
+  return (
+    <div ref={root} id={id} role="radiogroup" aria-orientation="horizontal" aria-label={label} className="dshar-segmented-control">
+      {options.map((option) => {
+        const active = option.value === value
+        return (
+          <button
+            key={option.value}
+            id={`${id}-${option.value}`}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            tabIndex={active ? 0 : -1}
+            disabled={disabled || option.disabled === true}
+            title={option.title}
+            className="dshar-segmented-option"
+            onClick={() => { if (!active) onChange(option.value) }}
+            onKeyDown={(event) => handleKeyDown(event, option.value)}
+          >
+            {option.label}
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 
 /** 深拷贝配置，保证草稿编辑不会修改 ConfigForm 的快照引用。 */
@@ -816,7 +941,7 @@ function NumberInput({
 
   return (
     <div className="dshar-number-wrap">
-      <Input
+      <TextInput
         className={className}
         type="text"
         inputMode={integer ? 'numeric' : 'decimal'}
@@ -869,13 +994,14 @@ function ToggleRow({
   onChange: (next: boolean) => void
   disabled?: boolean
 }) {
+  const descriptionId = useId()
   return (
     <div className="dshar-row-item">
       <div className="dshar-row-text">
         <span className="dshar-row-label">{label}</span>
-        {desc ? <span className="dshar-row-desc">{desc}</span> : null}
+        {desc ? <span id={descriptionId} className="dshar-row-desc">{desc}</span> : null}
       </div>
-      <Switch checked={checked} onChange={onChange} label={label} title={desc} disabled={disabled} />
+      <SwitchControl checked={checked} onChange={onChange} label={label} title={desc} describedBy={desc ? descriptionId : undefined} disabled={disabled} />
     </div>
   )
 }
@@ -977,7 +1103,7 @@ function RuleRow({
   const tooltip = t(`tooltip.${rule.code}`)
   return (
     <div className="dshar-rule-row" title={tooltip}>
-      <Checkbox
+      <CheckboxControl
         checked={rule.enabled}
         onChange={(enabled) => onChange({ enabled })}
         label={t(`rules.${rule.code}.label`)}
@@ -1233,7 +1359,7 @@ function StatsDashboard({ t }: { t: (key: string) => string }) {
 
 /* ============================================================
  * 右上角实时通知：shell.overlay 槽位（官方 toast stack 席位）
- * + EventSource 订阅 host 的 SSE 推送 + portal 渲染右上角 toast 栈
+ * + EventSource 订阅 host SSE；由 slot 直接渲染，不依赖 DOM portal
  * ============================================================ */
 
 /** SSE 事件帧的最小形状（与 host 端 StatEvent 对齐）。 */
@@ -1394,25 +1520,43 @@ function toBannerItem(event: NotifyEvent, id: number, t: (key: string) => string
  * 同时管理右上角 toast 与底部重试横幅；两者共享一条 EventSource 连接。
  * 横幅倒计时使用 client timer 的一次性 timeout 循环，避免沙箱中的裸定时器。
  */
-function NotifyStack({ t, timer }: { t: (key: string) => string; timer: ClientContext['timer'] }) {
+function NotifyStack({ t, timer }: { t: (key: string) => string; timer: ClientContext['std']['timer'] }) {
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [banners, setBanners] = useState<RetryBannerItem[]>([])
+  const [announcement, setAnnouncement] = useState<{ id: number; text: string } | null>(null)
   const counter = useRef(0)
   const tickCancel = useRef<(() => void) | undefined>(undefined)
 
   useEffect(() => {
+    if (banners.length === 0) return
     let disposed = false
     const tick = () => {
       if (disposed) return
       const now = Date.now()
-      setBanners((current) => current.flatMap((banner) => {
-        if (banner.deadline && now >= banner.deadline) {
-          if (banner.removeAt <= now) return []
-          return [{ ...banner, deadline: undefined, remainingMs: 0, body: banner.kind === 'retry' ? t('bannerRetryActive') : t('bannerContinueActive') }]
-        }
-        if (banner.removeAt <= now) return []
-        return banner.deadline ? [{ ...banner, remainingMs: Math.max(0, banner.deadline - now) }] : [banner]
-      }))
+      setBanners((current) => {
+        if (current.length === 0) return current
+        let changed = false
+        const next = current.flatMap((banner) => {
+          if (banner.deadline && now >= banner.deadline) {
+            changed = true
+            if (banner.removeAt <= now) return []
+            return [{ ...banner, deadline: undefined, remainingMs: 0, body: banner.kind === 'retry' ? t('bannerRetryActive') : t('bannerContinueActive') }]
+          }
+          if (banner.removeAt <= now) {
+            changed = true
+            return []
+          }
+          if (banner.deadline) {
+            const remainingMs = Math.max(0, banner.deadline - now)
+            if (remainingMs !== banner.remainingMs) {
+              changed = true
+              return [{ ...banner, remainingMs }]
+            }
+          }
+          return [banner]
+        })
+        return changed ? next : current
+      })
       tickCancel.current = timer.timeout(tick, 200)
     }
     tickCancel.current = timer.timeout(tick, 200)
@@ -1421,7 +1565,7 @@ function NotifyStack({ t, timer }: { t: (key: string) => string; timer: ClientCo
       tickCancel.current?.()
       tickCancel.current = undefined
     }
-  }, [t, timer])
+  }, [t, timer, banners.length])
 
   useEffect(() => {
     const source = new EventSource('/auto-retry/api/events')
@@ -1435,6 +1579,7 @@ function NotifyStack({ t, timer }: { t: (key: string) => string; timer: ClientCo
             const next = [...current, toast]
             return next.length > TOAST_MAX ? next.slice(next.length - TOAST_MAX) : next
           })
+          setAnnouncement({ id, text: `${toast.title} ${toast.body}` })
           timer.timeout(() => setToasts((current) => current.filter((item) => item.id !== toast.id)), TOAST_HOLD_MS)
         }
         if (event.kind === 'continue-cancelled' && typeof event.sessionId === 'string') {
@@ -1443,6 +1588,7 @@ function NotifyStack({ t, timer }: { t: (key: string) => string; timer: ClientCo
         }
         const banner = toBannerItem(event, id, t, Date.now())
         if (!banner) return
+        if (!toast) setAnnouncement({ id, text: `${banner.title} ${banner.body}` })
         setBanners((current) => {
           const next = [...current.filter((item) => item.key !== banner.key), banner]
           return next.length > BANNER_MAX ? next.slice(next.length - BANNER_MAX) : next
@@ -1457,7 +1603,10 @@ function NotifyStack({ t, timer }: { t: (key: string) => string; timer: ClientCo
 
   return (
     <>
-      {toasts.length > 0 ? createPortal(
+      <div className="dshar-visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+        {announcement ? <span key={announcement.id}>{announcement.text}</span> : null}
+      </div>
+      {toasts.length > 0 ? (
         <div className="dshar-toast-stack">
           {toasts.map((toast) => (
             <div key={toast.id} className={toast.tone === 'warn' ? 'dshar-toast dshar-toast-warn' : 'dshar-toast'}>
@@ -1465,10 +1614,9 @@ function NotifyStack({ t, timer }: { t: (key: string) => string; timer: ClientCo
               <span className="dshar-toast-body">{toast.body}</span>
             </div>
           ))}
-        </div>,
-        document.body,
+        </div>
       ) : null}
-      {banners.length > 0 ? createPortal(
+      {banners.length > 0 ? (
         <div className="dshar-retry-banner-stack">
           {banners.map((banner) => (
             <div key={banner.id} className={banner.tone === 'warn' ? 'dshar-retry-banner dshar-retry-banner-warn' : 'dshar-retry-banner'}>
@@ -1478,8 +1626,7 @@ function NotifyStack({ t, timer }: { t: (key: string) => string; timer: ClientCo
               {banner.deadline && banner.remainingMs > 0 ? <span className="dshar-retry-banner-countdown">{formatMessage(t(banner.kind === 'retry' ? 'bannerRetryCountdown' : 'bannerContinueScheduledCountdown'), { seconds: formatBannerSeconds(banner.remainingMs) })}</span> : null}
             </div>
           ))}
-        </div>,
-        document.body,
+        </div>
       ) : null}
     </>
   )
@@ -1697,7 +1844,7 @@ function AutoRetrySection({ t, form, describe }: { t: (key: string) => string; f
               />
             </Field>
             <Field label={t('continueMessage')} hint={t('continueMessageHint')}>
-              <Input
+              <TextInput
                 className="dshar-text"
                 type="text"
                 value={draft.mainAgent.continueMessage}
@@ -1908,7 +2055,7 @@ function AutoRetrySection({ t, form, describe }: { t: (key: string) => string; f
 export const name = 'dsh-auto-retry'
 
 /** 插件所需的 cordis 服务。 */
-export const inject = ['slots', 'locale', 'configForms', 'timer']
+export const inject = ['slots', 'locale', 'configForms', 'std:timer']
 
 /** 注册双语文案、设置板块和一次性样式。 */
 export function apply(ctx: ClientContext): void {
@@ -1950,7 +2097,7 @@ export function apply(ctx: ClientContext): void {
   )
 
   // 右上角实时通知：注册到 shell.overlay（官方 toast stack 席位），SSE 订阅 host 推送。
-  const Notify = () => <NotifyStack t={t} timer={ctx.timer} />
+  const Notify = () => <NotifyStack t={t} timer={ctx.std.timer} />
   ctx.effect(
     () =>
       ctx.slots.inject('shell.overlay', () =>

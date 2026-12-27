@@ -38,13 +38,13 @@ interface LlmFailure {
   [key: string]: unknown
 }
 
-/** agent/request-error 事件载荷（对齐 dsh-agent runtime-types） */
-interface RequestErrorPayload {
+/** agent/request-finish 事件载荷（对齐 dsh-agent runtime-types） */
+interface RequestFinishPayload {
   agent: AgentLike
   turn: number
   step: number
-  provider: string
-  failure: LlmFailure
+  config: { provider: string }
+  reason: { kind: string; failure?: LlmFailure }
   retryPolicy: unknown
   signal: AbortSignal
 }
@@ -429,12 +429,12 @@ export function apply(ctx: any, config: unknown): void {
   const sessionModels = new Map<string, { provider?: string; model?: string }>()
 
   /* ============================================================
-   * 第 1 层：请求级补充重试（agent/request-error waterfall）
+   * 第 1 层：请求级补充重试（agent/request-finish waterfall）
    * 注册顺序在内置 llm-retry 之后（外层是它）：
-   *   - 内置可重试且预算未尽 → 内置自行处理，不会到达本监听器；
-   *   - 内置预算耗尽或错误码不在内置集合 → next() 放行到本监听器，按规则追加。
+   *   - 成功结束必须 next()，本监听器只处理 error / aborted；
+   *   - 内置重试已接管时不会到达本监听器；预算耗尽或错误码未命中则按插件规则追加。
    * ============================================================ */
-  ctx.on('agent/request-error', async (payload: RequestErrorPayload, next: () => Promise<{ kind: 'retry' } | undefined>) => {
+  ctx.on('agent/request-finish', async (payload: RequestFinishPayload, next: () => Promise<{ kind: 'retry' } | undefined>) => {
     let delegated = false
     let abandoned = false
     let delegatedPromise: Promise<{ kind: 'retry' } | undefined> | undefined
@@ -449,13 +449,15 @@ export function apply(ctx: any, config: unknown): void {
     let scheduled = false
     let retryCommitted = false
     try {
+      // request-finish 对成功和失败都会触发；retry 动作会重新发送请求，故只拦失败原因。
+      if (payload.reason.kind !== 'error' && payload.reason.kind !== 'aborted') return delegate()
       const conf = cfg()
       // 总开关关闭 → 完全委托下游
       if (!conf.enabled) return delegate()
       // 请求 signal 已 abort（用户停止/外部取消）→ 绝不重试
       if (payload.signal.aborted || lifetime.signal.aborted) return delegate()
 
-      const failure = payload.failure ?? {}
+      const failure = payload.reason.failure ?? {}
       const code = failure.code ?? 'UNKNOWN'
       const rule = matchRule(conf.rules, code)
       // 无规则 / 未勾选 / 次数为 0 → 委托下游
@@ -477,7 +479,7 @@ export function apply(ctx: any, config: unknown): void {
       bucket = turns.get(payload.turn) ?? new Map<string, number>()
       turns.set(payload.turn, bucket)
       bucketRule = rule.code
-      chainKey = `chain:${payload.step}:${payload.provider}`
+      chainKey = `chain:${payload.step}:${payload.config.provider}`
       used = bucket.get(rule.code) ?? 0
       const attempt = (bucket.get(chainKey) ?? 0) + 1
       if (used >= rule.maxRetries || attempt > rule.maxRetries) {
@@ -501,14 +503,14 @@ export function apply(ctx: any, config: unknown): void {
       // retryId 在链内恒定、跨链不重复：turn + step + provider 已唯一定位一条链
       // （policyKey 恒为 'auto-retry'），因此 id 中不得再掺入会自增的计数。
       // 会话 id 取前 16 位（越过恒定的 "session-" 前缀，保留有效区分字符）。
-      const retryId = `auto-${sessionId.slice(0, 16)}-${payload.turn}-${payload.step}-${payload.provider}`
+      const retryId = `auto-${sessionId.slice(0, 16)}-${payload.turn}-${payload.step}-${payload.config.provider}`
       // 先写 durable 重试排程事件（与内置 llm/retry 事件同形，会话日志可审计）；
       // retry 必须是链内序号 attempt，不能复用跨 step/跨码共享的预算计数
       payload.agent.session.append('llm/retry', {
         retryId,
         turn: payload.turn,
         step: payload.step,
-        provider: payload.provider,
+        provider: payload.config.provider,
         mode: 'normal',
         policyKey: 'auto-retry',
         retry: attempt,
